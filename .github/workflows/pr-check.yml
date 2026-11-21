@@ -1,0 +1,106 @@
+name: Pull Request Verification (Least Privilege)
+
+# ==============================================================================
+# Индивидуальное задание № 12 (Часть 2, GitHub Actions):
+# Разработать отдельный Workflow для проверки Pull Request с минимальными
+# правами доступа (Least Privilege).
+# ==============================================================================
+
+on:
+  pull_request:
+    branches:
+      - main
+    types: [opened, synchronize, reopened]
+
+# ------------------------------------------------------------------------------
+# Принцип минимальных привилегий (Least Privilege):
+# Явно ограничиваем токен GITHUB_TOKEN правами ТОЛЬКО НА ЧТЕНИЕ содержимого.
+# Это гарантирует, что сторонний код из PR не имеет прав на запись в репозиторий,
+# создание тегов, изменение веток или публикацию пакетов.
+# ------------------------------------------------------------------------------
+permissions:
+  contents: read
+
+# ------------------------------------------------------------------------------
+# Управление параллельными запусками:
+# Если в рамках одного PR отправляется новый коммит, предыдущий незавершенный
+# запуск автоматически отменяется, экономя вычислительные ресурсы runners.
+# ------------------------------------------------------------------------------
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-quality-gate:
+    name: PR Validation & Quality Gate
+    runs-on: windows-latest
+
+    steps:
+      # 1. Получение исходного кода из ветки PR
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+
+      # 2. Настройка среды Java 21 с кешированием Maven-зависимостей
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # 3. Фиксация окружения сборки
+      - name: Inspect Toolchain
+        shell: pwsh
+        run: |
+          Write-Host "=== Toolchain Details ==="
+          java -version
+          mvn -version
+          git --version
+          Write-Host "Pull Request #${{ github.event.pull_request.number }} from branch: ${{ github.head_ref }}"
+
+      # 4. Полный прогон сборки и тестов (модульные + интеграционные)
+      - name: Build, Test & Verify
+        shell: pwsh
+        run: mvn -B -ntp clean verify
+
+      # 5. Формирование HTML-отчёта модульных тестов Surefire
+      - name: Generate Surefire HTML Report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/surefire-reports') {
+            mvn -B -ntp surefire-report:report-only
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'Surefire reports are absent.'
+          }
+
+      # 6. Формирование HTML-отчёта покрытия JaCoCo
+      - name: Generate JaCoCo HTML Report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/jacoco.exec') {
+            mvn -B -ntp jacoco:report
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'JaCoCo execution data is absent.'
+          }
+
+      # 7. Публикация отчетов в артефакты GitHub Actions
+      - name: Upload PR Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-${{ github.event.pull_request.number }}-test-reports
+          path: |
+            target/surefire-reports/**
+            target/failsafe-reports/**
+            target/site/surefire-report.html
+            target/site/jacoco/**
+          if-no-files-found: warn
+          retention-days: 7
+
+      # Примечание по безопасности (Least Privilege):
+      # В Workflow проверки PR намеренно НЕ публикуется релизный JAR-архив и
+      # не собирается образ Docker, исключая потенциальную компрометацию релизов.

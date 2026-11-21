@@ -1,26 +1,30 @@
-name: Java Application CI
+name: Java Application CI (Main Pipeline)
 
 # --------------------------------------------------
 # События, запускающие Workflow
 # --------------------------------------------------
 on:
-  # Запуск при отправке изменений в указанные ветки.
+  # Автоматический запуск при отправке изменений в ветки
   push:
     branches:
       - main
       - "feature/**"
 
-  # Запуск при создании или обновлении PR с целевой веткой main.
-  pull_request:
-    branches:
-      - main
-
-  # Возможность ручного запуска из GitHub UI.
+  # Ручной запуск через веб-интерфейс GitHub Actions с параметрами
+  # (Перенос параметризации из Jenkins Pipeline в GitHub Actions)
   workflow_dispatch:
     inputs:
-      run_docker:
-        description: 'Run optional Docker build and smoke test'
+      test_mode:
+        description: 'Режим проверки: FULL (полный цикл) или UNIT_ONLY (только модульные тесты)'
         required: true
+        type: choice
+        options:
+          - FULL
+          - UNIT_ONLY
+        default: FULL
+      run_docker:
+        description: 'Собрать образ Docker (опционально)'
+        required: false
         type: boolean
         default: false
 
@@ -42,19 +46,15 @@ jobs:
   # Основное задание: сборка и тестирование
   # ==================================================
   verify:
-    name: Build, unit and integration tests
+    name: Build and Test Pipeline
     runs-on: windows-latest
 
     steps:
-      # ------------------------------------------------
       # Шаг 1. Получение исходного кода
-      # ------------------------------------------------
       - name: Checkout source
         uses: actions/checkout@v4
 
-      # ------------------------------------------------
       # Шаг 2. Установка JDK 21
-      # ------------------------------------------------
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -62,58 +62,56 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # ------------------------------------------------
       # Шаг 3. Проверка программного окружения
-      # ------------------------------------------------
       - name: Show toolchain
         shell: pwsh
         run: |
+          Write-Host "Selected Test Mode: ${{ github.event.inputs.test_mode || 'FULL' }}"
           java -version
           mvn -version
           git --version
 
-      # ------------------------------------------------
-      # Шаг 4. Сборка и выполнение тестов
-      # ------------------------------------------------
-      - name: Build and verify
+      # Шаг 4. Сборка и тестирование в соответствии с выбранным режимом
+      - name: Build and verify (FULL or UNIT_ONLY)
         shell: pwsh
-        run: mvn -B -ntp clean verify
+        run: |
+          $mode = "${{ github.event.inputs.test_mode }}"
+          if ($mode -eq "UNIT_ONLY") {
+            Write-Host "=== Запуск режима UNIT_ONLY: только модульные тесты ==="
+            mvn -B -ntp clean test
+          } else {
+            Write-Host "=== Запуск режима FULL: модульные + интеграционные тесты + сборка JAR ==="
+            mvn -B -ntp clean verify
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # ------------------------------------------------
       # Шаг 5. Формирование HTML-отчёта Surefire
-      # ------------------------------------------------
       - name: Generate Surefire HTML report
         if: always()
         shell: pwsh
         run: |
           if (Test-Path 'target/surefire-reports') {
             mvn -B -ntp surefire-report:report-only
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Host 'Surefire reports are absent.'
           }
 
-      # ------------------------------------------------
-      # Шаг 6. Формирование HTML-отчёта JaCoCo
-      # ------------------------------------------------
+      # Шаг 6. Формирование HTML-отчёта JaCoCo (только для режима FULL)
       - name: Generate JaCoCo HTML report
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path 'target/jacoco.exec') {
+          $mode = "${{ github.event.inputs.test_mode }}"
+          if ($mode -ne "UNIT_ONLY" -and (Test-Path 'target/jacoco.exec')) {
+            Write-Host "Генерация отчёта JaCoCo..."
             mvn -B -ntp jacoco:report
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            Write-Host 'JaCoCo execution data is absent.'
+            Write-Host 'Отчёт JaCoCo пропущен (режим UNIT_ONLY либо отсутствует jacoco.exec).'
           }
 
-      # ------------------------------------------------
-      # Шаг 7. Публикация тестовых и coverage-отчётов
-      # ------------------------------------------------
+      # Шаг 7. Публикация отчетов тестирования и покрытия
       - name: Upload test and coverage reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -127,11 +125,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # ------------------------------------------------
-      # Шаг 8. Публикация JAR
-      # ------------------------------------------------
+      # Шаг 8. Публикация исполняемого JAR
+      # Публикуется только при успешной сборке и ТОЛЬКО если режим FULL
       - name: Upload executable JAR
-        if: success()
+        if: success() && github.event.inputs.test_mode != 'UNIT_ONLY'
         uses: actions/upload-artifact@v4
         with:
           name: task-manager-jar
@@ -140,7 +137,7 @@ jobs:
           retention-days: 7
 
   # ==================================================
-  # Необязательное задание Docker
+  # Опциональное задание Docker (запускается по флагу)
   # ==================================================
   docker-build-smoke-test:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_docker }}
