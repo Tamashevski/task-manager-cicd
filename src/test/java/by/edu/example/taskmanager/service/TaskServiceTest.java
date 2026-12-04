@@ -27,7 +27,7 @@ class TaskServiceTest {
         assertEquals("Prepare CI lab", created.title());
         assertEquals("Maven and JUnit", created.description());
         assertEquals(TaskStatus.NEW, created.status());
-        assertEquals(TaskPriority.HIGH, created.priority()); // Намеренная ошибка для негативного сценария
+        assertEquals(TaskPriority.NORMAL, created.priority());
         assertNotNull(created.createdAt());
     }
 
