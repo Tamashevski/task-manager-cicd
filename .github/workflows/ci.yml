@@ -1,17 +1,11 @@
 name: Java Application CI (Main Pipeline)
 
-# --------------------------------------------------
-# События, запускающие Workflow
-# --------------------------------------------------
 on:
-  # Автоматический запуск при отправке изменений в ветки
   push:
     branches:
       - main
       - "feature/**"
 
-  # Ручной запуск через веб-интерфейс GitHub Actions с параметрами
-  # (Перенос параметризации из Jenkins Pipeline в GitHub Actions)
   workflow_dispatch:
     inputs:
       test_mode:
@@ -28,33 +22,22 @@ on:
         type: boolean
         default: false
 
-# --------------------------------------------------
-# Минимальные права Workflow
-# --------------------------------------------------
 permissions:
   contents: read
 
-# --------------------------------------------------
-# Управление параллельными запусками
-# --------------------------------------------------
 concurrency:
   group: java-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # ==================================================
-  # Основное задание: сборка и тестирование
-  # ==================================================
   verify:
     name: Build and Test Pipeline
     runs-on: windows-latest
 
     steps:
-      # Шаг 1. Получение исходного кода
       - name: Checkout source
         uses: actions/checkout@v4
 
-      # Шаг 2. Установка JDK 21
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -62,7 +45,6 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Шаг 3. Проверка программного окружения
       - name: Show toolchain
         shell: pwsh
         run: |
@@ -71,7 +53,6 @@ jobs:
           mvn -version
           git --version
 
-      # Шаг 4. Сборка и тестирование в соответствии с выбранным режимом
       - name: Build and verify (FULL or UNIT_ONLY)
         shell: pwsh
         run: |
@@ -85,7 +66,6 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Шаг 5. Формирование HTML-отчёта Surefire
       - name: Generate Surefire HTML report
         if: always()
         shell: pwsh
@@ -97,7 +77,6 @@ jobs:
             Write-Host 'Surefire reports are absent.'
           }
 
-      # Шаг 6. Формирование HTML-отчёта JaCoCo (только для режима FULL)
       - name: Generate JaCoCo HTML report
         if: always()
         shell: pwsh
@@ -111,7 +90,6 @@ jobs:
             Write-Host 'Отчёт JaCoCo пропущен (режим UNIT_ONLY либо отсутствует jacoco.exec).'
           }
 
-      # Шаг 7. Публикация отчетов тестирования и покрытия
       - name: Upload test and coverage reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -125,8 +103,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # Шаг 8. Публикация исполняемого JAR
-      # Публикуется только при успешной сборке и ТОЛЬКО если режим FULL
+
       - name: Upload executable JAR
         if: success() && github.event.inputs.test_mode != 'UNIT_ONLY'
         uses: actions/upload-artifact@v4
@@ -136,9 +113,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # ==================================================
-  # Опциональное задание Docker (запускается по флагу)
-  # ==================================================
   docker-build-smoke-test:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_docker }}
     name: Build and smoke-test Linux image
@@ -151,3 +125,18 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t task-manager-cicd:ci .
+
+      - name: Smoke-test Docker container
+        run: |
+          docker run -d --name task-manager-smoke -p 8080:8080 task-manager-cicd:ci
+          trap 'docker logs task-manager-smoke || true; docker rm -f task-manager-smoke || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/api/tasks > /dev/null; then
+              echo "Application is ready! Response:"
+              curl -fsS http://localhost:8080/api/tasks
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Smoke test failed: application did not respond in 30s"
+          exit 1
